@@ -3,207 +3,262 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Web AR Slingshot</title>
-    <!-- MediaPipe Libraries -->
+    <title>Gemini AR Slingshot</title>
+    
+    <!-- MediaPipe Libraries for Hand Tracking -->
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
-    
+
     <style>
-        body { margin: 0; overflow: hidden; background: #222; font-family: sans-serif; }
+        @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;700&display=swap');
+        
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Outfit', sans-serif; color: white; }
         .container { position: relative; width: 100vw; height: 100vh; display: flex; justify-content: center; align-items: center; }
         
-        /* Mirror the canvas so hand movements feel natural */
-        canvas { 
-            position: absolute; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); 
-        }
-        
-        .ui { 
-            position: absolute; top: 20px; left: 20px; color: white; 
-            text-shadow: 2px 2px 4px rgba(0,0,0,0.8); z-index: 10; pointer-events: none;
-        }
-        
-        #loading {
-            position: absolute; color: white; font-size: 24px; z-index: 20;
-            background: rgba(0,0,0,0.7); padding: 20px; border-radius: 10px;
-        }
-        
+        /* Video and Canvas */
         video { display: none; }
+        canvas { position: absolute; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+        
+        /* Polished UI Overlay */
+        .ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+        
+        /* Crosshair */
+        .crosshair { width: 40px; height: 40px; border: 2px solid rgba(255,255,255,0.5); border-radius: 50%; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); }
+        .crosshair::after { content: ''; position: absolute; top: 50%; left: 50%; width: 4px; height: 4px; background: red; border-radius: 50%; transform: translate(-50%, -50%); }
+
+        /* API Key Modal */
+        #api-modal { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); backdrop-filter: blur(10px); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 100; pointer-events: auto; }
+        .modal-box { background: rgba(255,255,255,0.1); padding: 40px; border-radius: 20px; text-align: center; border: 1px solid rgba(255,255,255,0.2); max-width: 400px; }
+        input { padding: 12px; width: 80%; border-radius: 8px; border: none; outline: none; margin-bottom: 20px; font-family: 'Outfit'; }
+        button { padding: 12px 24px; background: #fff; color: #000; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; font-family: 'Outfit'; transition: 0.2s; }
+        button:hover { background: #ccc; }
+
+        /* Status and AI Response */
+        #status-text { position: absolute; top: 30px; font-size: 1.2rem; background: rgba(0,0,0,0.5); padding: 10px 20px; border-radius: 30px; backdrop-filter: blur(5px); }
+        
+        #ai-response {
+            position: absolute; bottom: 50px; max-width: 600px; text-align: center; font-size: 1.5rem; font-weight: 700;
+            background: rgba(20, 20, 20, 0.85); border: 1px solid rgba(255,255,255,0.3); padding: 20px 30px;
+            border-radius: 15px; backdrop-filter: blur(10px); box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            transform: translateY(100px); opacity: 0; transition: all 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+        #ai-response.show { transform: translateY(0); opacity: 1; }
     </style>
 </head>
 <body>
 
 <div class="container">
-    <div id="loading">Loading AI Hand Tracker & Camera... Please allow camera access.</div>
-    <div class="ui">
-        <h2>AR Slingshot</h2>
-        <p>Pinch the yellow ball to pull it back, release to shoot!</p>
-        <p id="scoreText">Targets Destroyed: 0</p>
-    </div>
     <video class="input_video" autoplay playsinline></video>
     <canvas class="output_canvas" width="1280" height="720"></canvas>
+    
+    <div class="ui-layer">
+        <div class="crosshair"></div>
+        <div id="status-text">Loading Camera & AI...</div>
+        <div id="ai-response"></div>
+    </div>
+
+    <!-- API Setup Modal -->
+    <div id="api-modal">
+        <div class="modal-box">
+            <h2>Gemini AI Slingshot</h2>
+            <p>Enter your Gemini API Key to let the AI see what you shoot at.</p>
+            <input type="password" id="api-key-input" placeholder="AIzaSy...">
+            <button id="start-btn">Start Game</button>
+        </div>
+    </div>
 </div>
 
-<script>
-    const videoElement = document.querySelector('.input_video');
-    const canvasElement = document.querySelector('.output_canvas');
-    const canvasCtx = canvasElement.getContext('2d');
-    const loadingUI = document.getElementById('loading');
-    const scoreUI = document.getElementById('scoreText');
+<!-- Main Game Logic (Using ES Modules for Gemini SDK) -->
+<script type="module">
+    import { GoogleGenerativeAI } from 'https://esm.run/@google/generative-ai';
 
-    // --- Game Variables ---
-    const WIDTH = 1280;
-    const HEIGHT = 720;
+    const video = document.querySelector('.input_video');
+    const canvas = document.querySelector('.output_canvas');
+    const ctx = canvas.getContext('2d');
+    const statusText = document.getElementById('status-text');
+    const aiResponseBox = document.getElementById('ai-response');
+    const apiModal = document.getElementById('api-modal');
     
-    // Because we flipped the canvas, Math X is reversed visually.
-    const anchorPos = { x: 1080, y: 360 }; 
-    let ballPos = { x: 1080, y: 360 };
-    let ballVel = { x: 0, y: 0 };
-    const ballRadius = 20;
+    let genAI, model;
+    let apiKey = "";
+
+    // Dimensions
+    const W = 1280;
+    const H = 720;
+    const CENTER = { x: W/2, y: H/2 };
     
-    let state = "IDLE"; 
-    const gravity = 1.2;
-    const powerMultiplier = 0.2;
-    const maxPullRadius = 250;
-    let score = 0;
+    // Game State
+    let state = "IDLE"; // IDLE, GRABBED, FLYING, ANALYZING
+    let ball = { x: W/2, y: H-100, z: 1 }; // z is depth
+    let particles = [];
+    
+    // Start Button Logic
+    document.getElementById('start-btn').addEventListener('click', () => {
+        apiKey = document.getElementById('api-key-input').value;
+        if(apiKey.length > 10) {
+            genAI = new GoogleGenerativeAI(apiKey);
+            model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+            apiModal.style.display = "none";
+            startCamera();
+        } else {
+            alert("Please enter a valid API key.");
+        }
+    });
 
-    let targets = [];
-    function spawnTargets() {
-        targets = [
-            { x: 280, y: 200, r: 35, color: '#ff3333' },
-            { x: 280, y: 400, r: 35, color: '#ff3333' },
-            { x: 180, y: 300, r: 35, color: '#ff3333' }
-        ];
+    function getDistance(p1, p2) { return Math.hypot(p2.x - p1.x, p2.y - p1.y); }
+
+    // --- AI Call Logic ---
+    async function analyzeImpact() {
+        state = "ANALYZING";
+        statusText.innerText = "Gemini is looking...";
+        
+        // Take a picture of the webcam
+        const snapCanvas = document.createElement('canvas');
+        snapCanvas.width = W; snapCanvas.height = H;
+        const snapCtx = snapCanvas.getContext('2d');
+        // Mirror it back so the AI sees it normally
+        snapCtx.translate(W, 0); snapCtx.scale(-1, 1);
+        snapCtx.drawImage(video, 0, 0, W, H);
+        
+        // Convert to base64 for Gemini
+        const base64Image = snapCanvas.toDataURL("image/jpeg").split(",")[1];
+        
+        const prompt = "I just shot a virtual slingshot directly at the exact center of this image. Identify the real-world object in the center and give a funny, 1-sentence reaction as if that object just got hit by a glowing energy ball. Keep it short!";
+
+        try {
+            const result = await model.generateContent([
+                prompt,
+                { inlineData: { data: base64Image, mimeType: "image/jpeg" } }
+            ]);
+            
+            const text = result.response.text();
+            showAIResponse(text);
+        } catch (e) {
+            showAIResponse("Oops, the shot missed the AI server! Try again.");
+            console.error(e);
+        }
     }
-    spawnTargets();
 
-    function getDistance(p1, p2) {
-        return Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    function showAIResponse(text) {
+        aiResponseBox.innerText = text;
+        aiResponseBox.classList.add("show");
+        statusText.innerText = "Pinch to shoot again!";
+        
+        setTimeout(() => {
+            aiResponseBox.classList.remove("show");
+            state = "IDLE";
+            ball = { x: W/2, y: H-100, z: 1 };
+        }, 5000); // Hide after 5 seconds
     }
 
-    // --- Hand Tracking Logic ---
+    // --- Create Explosion ---
+    function explode() {
+        for(let i=0; i<30; i++) {
+            particles.push({
+                x: ball.x, y: ball.y,
+                vx: (Math.random()-0.5)*15, vy: (Math.random()-0.5)*15,
+                life: 1.0
+            });
+        }
+    }
+
+    // --- Hand Tracking & Rendering Loop ---
     function onResults(results) {
-        if (loadingUI.style.display !== "none") loadingUI.style.display = "none";
+        ctx.save();
+        ctx.clearRect(0, 0, W, H);
+        ctx.drawImage(results.image, 0, 0, W, H);
 
-        canvasCtx.save();
-        canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
-        canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+        // Render Particles
+        for (let i = particles.length - 1; i >= 0; i--) {
+            let p = particles[i];
+            p.x += p.vx; p.y += p.vy; p.life -= 0.05;
+            ctx.beginPath(); ctx.arc(p.x, p.y, 5 * p.life, 0, Math.PI*2);
+            ctx.fillStyle = `rgba(0, 255, 255, ${p.life})`; ctx.fill();
+            if (p.life <= 0) particles.splice(i, 1);
+        }
 
         let isPinching = false;
         let handPos = null;
 
-        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0 && state !== "ANALYZING") {
             const landmarks = results.multiHandLandmarks[0];
+            const idx = { x: landmarks[8].x * W, y: landmarks[8].y * H };
+            const thm = { x: landmarks[4].x * W, y: landmarks[4].y * H };
             
-            drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: '#00FF00', lineWidth: 3});
-            drawLandmarks(canvasCtx, landmarks, {color: '#FF0000', lineWidth: 1, radius: 3});
-
-            const idx = { x: landmarks[8].x * WIDTH, y: landmarks[8].y * HEIGHT };
-            const thm = { x: landmarks[4].x * WIDTH, y: landmarks[4].y * HEIGHT };
-            
-            const pinchDist = getDistance(idx, thm);
-            isPinching = pinchDist < 40; 
+            isPinching = getDistance(idx, thm) < 50; 
             handPos = { x: (idx.x + thm.x) / 2, y: (idx.y + thm.y) / 2 };
 
-            canvasCtx.beginPath();
-            canvasCtx.arc(handPos.x, handPos.y, 10, 0, 2 * Math.PI);
-            canvasCtx.fillStyle = isPinching ? "magenta" : "cyan";
-            canvasCtx.fill();
+            // Draw Hand Dot
+            ctx.beginPath(); ctx.arc(handPos.x, handPos.y, 8, 0, Math.PI*2);
+            ctx.fillStyle = isPinching ? "#ff00ff" : "#ffffff"; ctx.fill();
         }
 
         // --- Game Logic ---
         if (state === "IDLE") {
-            ballPos = { ...anchorPos };
-            if (isPinching && handPos && getDistance(handPos, anchorPos) < 100) {
+            if (statusText.innerText.includes("Loading")) statusText.innerText = "Aim at something and pinch to grab the ball!";
+            
+            // Hover ball near bottom center
+            ball = { x: W/2, y: H - 150, z: 1 };
+            
+            if (isPinching && handPos && getDistance(handPos, ball) < 150) {
                 state = "GRABBED";
             }
         } 
         else if (state === "GRABBED") {
+            statusText.innerText = "Pull back and release!";
             if (isPinching && handPos) {
-                const distFromAnchor = getDistance(handPos, anchorPos);
-                if (distFromAnchor > maxPullRadius) {
-                    const ratio = maxPullRadius / distFromAnchor;
-                    ballPos.x = anchorPos.x + (handPos.x - anchorPos.x) * ratio;
-                    ballPos.y = anchorPos.y + (handPos.y - anchorPos.y) * ratio;
-                } else {
-                    ballPos = { ...handPos };
-                }
+                ball.x = handPos.x; ball.y = handPos.y;
             } else {
-                state = "FLYING";
-                ballVel.x = (anchorPos.x - ballPos.x) * powerMultiplier;
-                ballVel.y = (anchorPos.y - ballPos.y) * powerMultiplier;
+                state = "FLYING"; // Released!
             }
         } 
         else if (state === "FLYING") {
-            ballPos.x += ballVel.x;
-            ballPos.y += ballVel.y;
-            ballVel.y += gravity; 
+            // Ball flies toward the center of the screen, shrinking in size (z-depth)
+            ball.x += (CENTER.x - ball.x) * 0.15;
+            ball.y += (CENTER.y - ball.y) * 0.15;
+            ball.z -= 0.05;
 
-            for (let i = targets.length - 1; i >= 0; i--) {
-                const t = targets[i];
-                if (getDistance(ballPos, t) < ballRadius + t.r) {
-                    targets.splice(i, 1);
-                    score++;
-                    scoreUI.innerText = "Targets Destroyed: " + score;
-                }
-            }
-
-            if (ballPos.y > HEIGHT || ballPos.x < 0 || ballPos.x > WIDTH) {
-                state = "IDLE";
+            if (ball.z <= 0.1) {
+                explode();
+                analyzeImpact(); // HIT! Call AI
             }
         }
 
-        if (targets.length === 0) spawnTargets();
-
-        // --- Render ---
+        // --- Draw Slingshot Band and Ball ---
         if (state === "IDLE" || state === "GRABBED") {
-            canvasCtx.beginPath();
-            canvasCtx.moveTo(anchorPos.x, anchorPos.y - 30);
-            canvasCtx.lineTo(ballPos.x, ballPos.y);
-            canvasCtx.moveTo(anchorPos.x, anchorPos.y + 30);
-            canvasCtx.lineTo(ballPos.x, ballPos.y);
-            canvasCtx.strokeStyle = "white";
-            canvasCtx.lineWidth = 6;
-            canvasCtx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(0, H); ctx.lineTo(ball.x, ball.y); // Left band
+            ctx.moveTo(W, H); ctx.lineTo(ball.x, ball.y); // Right band
+            ctx.strokeStyle = "rgba(255,255,255,0.4)"; ctx.lineWidth = 4; ctx.stroke();
         }
 
-        canvasCtx.beginPath();
-        canvasCtx.arc(anchorPos.x, anchorPos.y, 10, 0, 2 * Math.PI);
-        canvasCtx.fillStyle = "#555";
-        canvasCtx.fill();
+        if (state !== "ANALYZING") {
+            const radius = 30 * Math.max(ball.z, 0);
+            if (radius > 0) {
+                // Glow effect
+                ctx.shadowBlur = 20; ctx.shadowColor = "cyan";
+                ctx.beginPath(); ctx.arc(ball.x, ball.y, radius, 0, Math.PI*2);
+                ctx.fillStyle = "cyan"; ctx.fill();
+                ctx.shadowBlur = 0; // reset
+            }
+        }
 
-        targets.forEach(t => {
-            canvasCtx.beginPath();
-            canvasCtx.arc(t.x, t.y, t.r, 0, 2 * Math.PI);
-            canvasCtx.fillStyle = t.color;
-            canvasCtx.fill();
-            canvasCtx.lineWidth = 3;
-            canvasCtx.strokeStyle = "white";
-            canvasCtx.stroke();
-        });
-
-        canvasCtx.beginPath();
-        canvasCtx.arc(ballPos.x, ballPos.y, ballRadius, 0, 2 * Math.PI);
-        canvasCtx.fillStyle = "yellow";
-        canvasCtx.fill();
-        canvasCtx.lineWidth = 2;
-        canvasCtx.strokeStyle = "black";
-        canvasCtx.stroke();
-
-        canvasCtx.restore();
+        ctx.restore();
     }
 
-    // --- Start MediaPipe ---
+    // --- Start Hand Tracker ---
     const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
     hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
     hands.onResults(onResults);
 
-    const camera = new Camera(videoElement, {
-        onFrame: async () => { await hands.send({image: videoElement}); },
-        width: 1280, height: 720
-    });
-    camera.start();
+    function startCamera() {
+        const camera = new Camera(video, {
+            onFrame: async () => { await hands.send({image: video}); },
+            width: W, height: H
+        });
+        camera.start();
+    }
 </script>
 </body>
 </html>
