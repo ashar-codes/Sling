@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Web AR Slingshot</title>
+    <!-- MediaPipe Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    
+    <style>
+        body { margin: 0; overflow: hidden; background: #222; font-family: sans-serif; }
+        .container { position: relative; width: 100vw; height: 100vh; display: flex; justify-content: center; align-items: center; }
+        
+        /* Mirror the canvas so hand movements feel natural */
+        canvas { 
+            position: absolute; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); 
+        }
+        
+        .ui { 
+            position: absolute; top: 20px; left: 20px; color: white; 
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8); z-index: 10; pointer-events: none;
+        }
+        
+        #loading {
+            position: absolute; color: white; font-size: 24px; z-index: 20;
+            background: rgba(0,0,0,0.7); padding: 20px; border-radius: 10px;
+        }
+        
+        video { display: none; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div id="loading">Loading AI Hand Tracker & Camera... Please allow camera access.</div>
+    <div class="ui">
+        <h2>AR Slingshot</h2>
+        <p>Pinch the yellow ball to pull it back, release to shoot!</p>
+        <p id="scoreText">Targets Destroyed: 0</p>
+    </div>
+    <video class="input_video" autoplay playsinline></video>
+    <canvas class="output_canvas" width="1280" height="720"></canvas>
+</div>
+
+<script>
+    const videoElement = document.querySelector('.input_video');
+    const canvasElement = document.querySelector('.output_canvas');
+    const canvasCtx = canvasElement.getContext('2d');
+    const loadingUI = document.getElementById('loading');
+    const scoreUI = document.getElementById('scoreText');
+
+    // --- Game Variables ---
+    const WIDTH = 1280;
+    const HEIGHT = 720;
+    
+    // Because we flipped the canvas, Math X is reversed visually.
+    const anchorPos = { x: 1080, y: 360 }; 
+    let ballPos = { x: 1080, y: 360 };
+    let ballVel = { x: 0, y: 0 };
+    const ballRadius = 20;
+    
+    let state = "IDLE"; 
+    const gravity = 1.2;
+    const powerMultiplier = 0.2;
+    const maxPullRadius = 250;
+    let score = 0;
+
+    let targets = [];
+    function spawnTargets() {
+        targets = [
+            { x: 280, y: 200, r: 35, color: '#ff3333' },
+            { x: 280, y: 400, r: 35, color: '#ff3333' },
+            { x: 180, y: 300, r: 35, color: '#ff3333' }
+        ];
+    }
+    spawnTargets();
+
+    function getDistance(p1, p2) {
+        return Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    }
+
+    // --- Hand Tracking Logic ---
+    function onResults(results) {
+        if (loadingUI.style.display !== "none") loadingUI.style.display = "none";
+
+        canvasCtx.save();
+        canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+        canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+        let isPinching = false;
+        let handPos = null;
+
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const landmarks = results.multiHandLandmarks[0];
+            
+            drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: '#00FF00', lineWidth: 3});
+            drawLandmarks(canvasCtx, landmarks, {color: '#FF0000', lineWidth: 1, radius: 3});
+
+            const idx = { x: landmarks[8].x * WIDTH, y: landmarks[8].y * HEIGHT };
+            const thm = { x: landmarks[4].x * WIDTH, y: landmarks[4].y * HEIGHT };
+            
+            const pinchDist = getDistance(idx, thm);
+            isPinching = pinchDist < 40; 
+            handPos = { x: (idx.x + thm.x) / 2, y: (idx.y + thm.y) / 2 };
+
+            canvasCtx.beginPath();
+            canvasCtx.arc(handPos.x, handPos.y, 10, 0, 2 * Math.PI);
+            canvasCtx.fillStyle = isPinching ? "magenta" : "cyan";
+            canvasCtx.fill();
+        }
+
+        // --- Game Logic ---
+        if (state === "IDLE") {
+            ballPos = { ...anchorPos };
+            if (isPinching && handPos && getDistance(handPos, anchorPos) < 100) {
+                state = "GRABBED";
+            }
+        } 
+        else if (state === "GRABBED") {
+            if (isPinching && handPos) {
+                const distFromAnchor = getDistance(handPos, anchorPos);
+                if (distFromAnchor > maxPullRadius) {
+                    const ratio = maxPullRadius / distFromAnchor;
+                    ballPos.x = anchorPos.x + (handPos.x - anchorPos.x) * ratio;
+                    ballPos.y = anchorPos.y + (handPos.y - anchorPos.y) * ratio;
+                } else {
+                    ballPos = { ...handPos };
+                }
+            } else {
+                state = "FLYING";
+                ballVel.x = (anchorPos.x - ballPos.x) * powerMultiplier;
+                ballVel.y = (anchorPos.y - ballPos.y) * powerMultiplier;
+            }
+        } 
+        else if (state === "FLYING") {
+            ballPos.x += ballVel.x;
+            ballPos.y += ballVel.y;
+            ballVel.y += gravity; 
+
+            for (let i = targets.length - 1; i >= 0; i--) {
+                const t = targets[i];
+                if (getDistance(ballPos, t) < ballRadius + t.r) {
+                    targets.splice(i, 1);
+                    score++;
+                    scoreUI.innerText = "Targets Destroyed: " + score;
+                }
+            }
+
+            if (ballPos.y > HEIGHT || ballPos.x < 0 || ballPos.x > WIDTH) {
+                state = "IDLE";
+            }
+        }
+
+        if (targets.length === 0) spawnTargets();
+
+        // --- Render ---
+        if (state === "IDLE" || state === "GRABBED") {
+            canvasCtx.beginPath();
+            canvasCtx.moveTo(anchorPos.x, anchorPos.y - 30);
+            canvasCtx.lineTo(ballPos.x, ballPos.y);
+            canvasCtx.moveTo(anchorPos.x, anchorPos.y + 30);
+            canvasCtx.lineTo(ballPos.x, ballPos.y);
+            canvasCtx.strokeStyle = "white";
+            canvasCtx.lineWidth = 6;
+            canvasCtx.stroke();
+        }
+
+        canvasCtx.beginPath();
+        canvasCtx.arc(anchorPos.x, anchorPos.y, 10, 0, 2 * Math.PI);
+        canvasCtx.fillStyle = "#555";
+        canvasCtx.fill();
+
+        targets.forEach(t => {
+            canvasCtx.beginPath();
+            canvasCtx.arc(t.x, t.y, t.r, 0, 2 * Math.PI);
+            canvasCtx.fillStyle = t.color;
+            canvasCtx.fill();
+            canvasCtx.lineWidth = 3;
+            canvasCtx.strokeStyle = "white";
+            canvasCtx.stroke();
+        });
+
+        canvasCtx.beginPath();
+        canvasCtx.arc(ballPos.x, ballPos.y, ballRadius, 0, 2 * Math.PI);
+        canvasCtx.fillStyle = "yellow";
+        canvasCtx.fill();
+        canvasCtx.lineWidth = 2;
+        canvasCtx.strokeStyle = "black";
+        canvasCtx.stroke();
+
+        canvasCtx.restore();
+    }
+
+    // --- Start MediaPipe ---
+    const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+    hands.onResults(onResults);
+
+    const camera = new Camera(videoElement, {
+        onFrame: async () => { await hands.send({image: videoElement}); },
+        width: 1280, height: 720
+    });
+    camera.start();
+</script>
+</body>
+</html>
